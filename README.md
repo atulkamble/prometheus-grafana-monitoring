@@ -423,3 +423,122 @@ Submit:
 Restore Node Exporter, confirm all services are active, remove test files and restore any temporarily changed thresholds. Delete only lab-created alerts/contact points/dashboards if no longer needed. Do not delete shared resources or expose credentials in screenshots or GitHub.
 
 **Success criteria:** All targets UP, dashboard populated, alerts tested, notifications received and recovery verified. Email delivery depends on a working SMTP relay.
+
+### Task 8 – Exact command reference (use alongside Tasks 1–7)
+
+Run these commands on the EC2 instance in Bash. The job name is `node`; adjust it only if your existing Prometheus configuration uses another name.
+
+**1. Verify environment and tools**
+
+```bash
+cat /etc/os-release
+sudo dnf install -y curl jq python3
+sudo systemctl is-active prometheus node_exporter grafana-server
+sudo ss -lntp | grep -E ':(3000|9090|9100)\b'
+curl -fsS http://localhost:9090/api/v1/targets | jq '.data.activeTargets[] | {job: .labels.job, endpoint: .scrapeUrl, health, lastError}'
+```
+
+**2. Run exact PromQL queries from the terminal**
+
+```bash
+prom_query() {
+  curl -fsSG http://localhost:9090/api/v1/query \
+    --data-urlencode "query=$1" | jq '.data.result'
+}
+prom_query 'up{job="node"}'
+prom_query '100 - 100 * avg by(instance)(rate(node_cpu_seconds_total{job="node",mode="idle"}[1m]))'
+prom_query '100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"})'
+prom_query '100 * (1 - node_filesystem_avail_bytes{job="node",mountpoint="/"} / node_filesystem_size_bytes{job="node",mountpoint="/"})'
+prom_query 'sum by(instance)(rate(node_network_receive_bytes_total{job="node",device!="lo"}[1m]))'
+prom_query 'sum by(instance)(rate(node_network_transmit_bytes_total{job="node",device!="lo"}[1m]))'
+prom_query '(time() - node_boot_time_seconds{job="node"}) / 3600'
+```
+
+**3. Verify Grafana data source, dashboards and alert rules using its API**
+
+Create a Grafana service account with appropriate read permissions and a token. Enter the token interactively; do not commit it or paste it into shell history.
+
+```bash
+GRAFANA=http://localhost:3000
+read -rsp 'Grafana service account token: ' GRAFANA_TOKEN; echo
+grafana_get() {
+  curl -fsS -H "Authorization: Bearer $GRAFANA_TOKEN" "$GRAFANA/$1"
+}
+grafana_get api/health | jq .
+grafana_get api/datasources | jq '.[] | {name,uid,type,url}'
+grafana_get 'api/search?type=dash-db' | jq '.[] | {title,uid}'
+grafana_get api/v1/provisioning/alert-rules | jq '.[] | {title,uid,for,ruleGroup}'
+```
+
+The provisioning endpoint requires alert-rule read permissions; a 403 indicates insufficient access. Create dashboards and alerts using Tasks 2–3, then rerun these checks.
+
+**4. Generate bounded CPU load and verify**
+
+```bash
+for i in $(seq 1 "$(nproc)"); do
+  timeout 180s yes >/dev/null &
+done
+sleep 75
+prom_query '100 - 100 * avg by(instance)(rate(node_cpu_seconds_total{job="node",mode="idle"}[1m]))'
+wait
+sleep 75
+prom_query '100 - 100 * avg by(instance)(rate(node_cpu_seconds_total{job="node",mode="idle"}[1m]))'
+```
+
+**5. Generate bounded RAM and disk load**
+
+```bash
+free -h
+if [ "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 262144 ]; then
+  python3 -c 'import time; x=bytearray(64*1024*1024); x[::4096]=bytes([1])*(len(x)//4096); time.sleep(120)' &
+  RAM_PID=$!
+  sleep 20
+  free -h
+  prom_query '100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"})'
+  wait "$RAM_PID"
+else
+  echo 'Skipping RAM test: insufficient available memory'
+fi
+
+df -h /tmp
+if [ "$(df -Pk /tmp | awk 'NR==2 {print $4}')" -ge 204800 ]; then
+  TESTFILE=$(mktemp /tmp/ec2-monitoring.XXXXXX)
+  dd if=/dev/zero of="$TESTFILE" bs=1M count=100 conv=fsync
+  df -h /tmp
+  sleep 30
+  rm -f -- "$TESTFILE"
+else
+  echo 'Skipping disk test: insufficient free space'
+fi
+```
+
+**6. Verify outage and recovery**
+
+```bash
+sudo systemctl stop node_exporter
+sleep 60
+prom_query 'up{job="node"}'
+sudo systemctl start node_exporter
+sleep 30
+prom_query 'up{job="node"}'
+sudo systemctl is-active node_exporter
+```
+
+Expected: 0 during outage, 1 after recovery. Restore the service immediately if interrupted.
+
+**7. Export the dashboard and check final status**
+
+```bash
+DASH_UID=$(grafana_get 'api/search?type=dash-db&query=EC2%20Monitoring' | jq -r '[.[] | select(.title=="EC2 Monitoring")][0].uid // empty')
+if [ -n "$DASH_UID" ]; then
+  grafana_get "api/dashboards/uid/$DASH_UID" | jq '.dashboard | .id=null' > ec2-monitoring.json
+  jq -e '.title and (.panels | length > 0)' ec2-monitoring.json
+else
+  echo 'Create the EC2 Monitoring dashboard first'
+fi
+sudo systemctl is-active prometheus node_exporter grafana-server
+prom_query 'up{job="node"}'
+unset GRAFANA_TOKEN
+```
+
+Review exported JSON before sharing. SMTP credentials, service account tokens and private infrastructure details must not be committed. SMTP setup and notification tests remain in Task 4 because relay settings depend on the email provider.
