@@ -618,3 +618,41 @@ curl -fsSG http://localhost:9090/api/v1/query --data-urlencode 'query=up{job="no
 5. Refresh all tabs: target UP, status 1 and alert eventually Normal/Resolved. Allow extra evaluation time if needed.
 
 **Evidence:** Capture screenshots of Targets UP/DOWN, dashboard panels, alert firing/recovery and test email. Hide tokens, credentials and private infrastructure details.
+
+## 17. Concept understanding – visual reference
+
+### 1. Metric types
+
+![Metric types](images/metrics-types.svg)
+
+**Remember:** Counters accumulate and may reset; gauges can rise or fall. CPU seconds are counters, while available memory is a gauge.
+
+### 2. Prometheus pull model
+
+![Prometheus pull model](images/scrape-flow.svg)
+
+**Remember:** Prometheus initiates HTTP requests; Node Exporter does not push metrics. Samples are stored with timestamps and labels.
+
+### 3. From metric to dashboard
+
+![From metric to dashboard](images/promql-flow.svg)
+
+**Remember:** Use rate on counters before aggregation. The CPU example subtracts average idle utilization from 100%.
+
+### 4. Secure EC2 access
+
+![Secure EC2 access](images/network-access.svg)
+
+**Remember:** Keep monitoring ports private; the SSH tunnel forwards browser traffic to the EC2 loopback interfaces.
+
+### 5. Alert notification pipeline
+
+![Alert notification pipeline](images/alert-notification.svg)
+
+**Remember:** Grafana evaluates the query and routes notifications through policies and contact points. Grouping can delay email.
+
+### 6. Troubleshooting sequence
+
+![Troubleshooting sequence](images/monitoring-troubleshooting.svg)
+
+**Remember:** Work from the exporter upward to isolate failures; a healthy exporter does not guarantee a healthy dashboard.
