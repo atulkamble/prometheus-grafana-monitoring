@@ -594,6 +594,8 @@ Grafana-managed alerts are checked in Grafana, not necessarily in Prometheus Rul
 
 #### D. Live verification – compare tabs during an incident
 
+![Live monitoring failure and recovery workflow](images/live-monitoring-flow.svg)
+
 1. Open Grafana EC2 Monitoring, Grafana Alert rules and Prometheus Targets in separate browser tabs.
 2. On the dedicated EC2 lab instance, run:
 
