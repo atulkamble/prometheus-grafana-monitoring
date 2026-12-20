@@ -6,7 +6,7 @@
 
 ## 1. Architecture
 
-![Monitoring architecture](images/architecture.png)
+![Monitoring architecture](images/architecture.svg)
 
 | Component | Port | Purpose |
 |---|---:|---|
@@ -117,7 +117,7 @@ Dashboards → New → Import → enter ID **1860** → Load → select Promethe
 
 Dashboards → New dashboard → Add visualization → Prometheus. Name it **Linux Monitoring**. Use queries from Step 5.
 
-![Illustrative dashboard](images/dashboard.png)
+![Illustrative dashboard](images/dashboard.svg)
 
 | Panel | Visualization | Unit |
 |---|---|---|
@@ -142,7 +142,7 @@ top
 
 Observe the CPU panel. Press `q` to exit top.
 
-![Expected CPU load pattern](images/cpu-load.png)
+![Expected CPU load pattern](images/cpu-load.svg)
 
 ## 10. Generate disk activity
 
@@ -173,7 +173,7 @@ Grafana → Alerting → Alert rules → New alert rule.
 
 Save the rule, then repeat Step 9. Configure a contact point and notification policy if notifications are required.
 
-![Alert lifecycle](images/alert-flow.png)
+![Alert lifecycle](images/alert-flow.svg)
 
 ## 12. Simulate monitoring failure
 
