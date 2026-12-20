@@ -1,1 +1,229 @@
-# prometheus-grafana-monitoring
+# Prometheus, Grafana & Node Exporter – Practical Lab
+
+**Duration:** 60–90 minutes | **Prerequisite:** All three tools are already installed.
+
+**Objective:** Monitor Linux CPU, memory, disk and network, build dashboards, generate load and test alerts.
+
+## 1. Architecture
+
+![Monitoring architecture](images/architecture.png)
+
+| Component | Port | Purpose |
+|---|---:|---|
+| Node Exporter | 9100 | Exposes Linux metrics |
+| Prometheus | 9090 | Scrapes and stores time-series metrics |
+| Grafana | 3000 | Visualizes metrics and evaluates alerts |
+| PromQL | — | Queries Prometheus |
+
+## 2. Verify services
+
+```bash
+sudo systemctl status prometheus node_exporter grafana-server
+sudo ss -tulnp | grep -E '3000|9090|9100'
+curl -s http://localhost:9100/metrics | head
+curl http://localhost:9090/-/healthy
+curl http://localhost:3000/api/health
+```
+
+## 3. Explore Node Exporter
+
+Open `http://SERVER-IP:9100/metrics` (use a private connection or SSH tunnel).
+
+```bash
+curl -s localhost:9100/metrics | grep node_cpu_seconds_total
+curl -s localhost:9100/metrics | grep node_memory_MemAvailable_bytes
+curl -s localhost:9100/metrics | grep node_filesystem_avail_bytes
+curl -s localhost:9100/metrics | grep node_network_receive_bytes_total
+```
+
+Node Exporter exposes metrics; it does not store history.
+
+## 4. Configure Prometheus
+
+```bash
+sudo cp /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.lab-backup
+sudo vi /etc/prometheus/prometheus.yml
+```
+
+Merge the following into the existing configuration; preserve other jobs and avoid duplicate YAML keys.
+
+```yaml
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+  - job_name: node
+    static_configs:
+      - targets: ['localhost:9100']
+```
+
+```bash
+promtool check config /etc/prometheus/prometheus.yml
+sudo systemctl restart prometheus
+```
+
+Open `http://SERVER-IP:9090/targets`. Both targets should be UP.
+
+## 5. Practice PromQL
+
+Open `http://SERVER-IP:9090/query` (older versions: `/graph`).
+
+| Operation | Query |
+|---|---|
+| Availability | `up{job="node"}` |
+| CPU cores | `count by(instance)(node_cpu_seconds_total{mode="idle"})` |
+| Total RAM | `node_memory_MemTotal_bytes` |
+| Available RAM | `node_memory_MemAvailable_bytes` |
+| System load | `node_load1` |
+| Running processes | `node_procs_running` |
+| Blocked processes | `node_procs_blocked` |
+| Uptime (hours) | `(time() - node_boot_time_seconds) / 3600` |
+
+CPU usage (%):
+```promql
+100 - avg by(instance)(rate(node_cpu_seconds_total{job="node",mode="idle"}[1m])) * 100
+```
+Memory usage (%):
+```promql
+100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+```
+Root disk usage (%):
+```promql
+100 * (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})
+```
+Network receive and transmit (bytes/sec):
+```promql
+rate(node_network_receive_bytes_total{device!="lo"}[5m])
+```
+```promql
+rate(node_network_transmit_bytes_total{device!="lo"}[5m])
+```
+
+## 6. Connect Grafana
+
+Open `http://SERVER-IP:3000` → Connections → Data sources → Add new data source → Prometheus.
+
+Set URL to `http://localhost:9090`, scrape interval to 15s, and select Save & test. No authentication is assumed for this local lab only.
+
+## 7. Import a dashboard
+
+Dashboards → New → Import → enter ID **1860** → Load → select Prometheus → Import.
+
+[Official Node Exporter Full dashboard](https://grafana.com/grafana/dashboards/1860-node-exporter-full/)
+
+## 8. Create a custom dashboard
+
+Dashboards → New dashboard → Add visualization → Prometheus. Name it **Linux Monitoring**. Use queries from Step 5.
+
+![Illustrative dashboard](images/dashboard.png)
+
+| Panel | Visualization | Unit |
+|---|---|---|
+| CPU, RAM, Disk | Gauge (one each) | Percent (0–100) |
+| CPU history | Time series | Percent |
+| Network traffic | Time series | Bytes/sec |
+| Server status | Stat | Map 0 to DOWN, 1 to UP |
+| Uptime | Stat | Hours |
+
+Set refresh to 15s and save.
+
+## 9. Generate CPU load
+
+Use only a dedicated practice server. The following processes stop automatically after 120 seconds.
+
+```bash
+for i in $(seq 1 $(nproc)); do
+  timeout 120s yes > /dev/null &
+done
+top
+```
+
+Observe the CPU panel. Press `q` to exit top.
+
+![Expected CPU load pattern](images/cpu-load.png)
+
+## 10. Generate disk activity
+
+```bash
+df -h /tmp
+TESTFILE=$(mktemp /tmp/monitoring-lab.XXXXXX)
+dd if=/dev/zero of="$TESTFILE" bs=1M count=100 conv=fsync
+df -h /tmp
+rm -f "$TESTFILE"
+```
+
+Observe the filesystem containing `/tmp`; it may differ from `/`. Ensure sufficient free space before writing.
+
+## 11. Configure CPU alert
+
+Grafana → Alerting → Alert rules → New alert rule.
+
+| Setting | Value |
+|---|---|
+| Name | High CPU Usage |
+| Data source | Prometheus |
+| Query | CPU query from Step 5 |
+| Reduce | Last |
+| Threshold | Above 80 |
+| Evaluation interval | 15s |
+| Pending period | 30s |
+| Severity | warning |
+
+Save the rule, then repeat Step 9. Configure a contact point and notification policy if notifications are required.
+
+![Alert lifecycle](images/alert-flow.png)
+
+## 12. Simulate monitoring failure
+
+```bash
+sudo systemctl stop node_exporter
+```
+
+Wait for a scrape, check `/targets` and query `up{job="node"}`. Expected: 0 (DOWN).
+
+```bash
+sudo systemctl start node_exporter
+```
+
+Expected after the next successful scrape: 1 (UP). This tests exporter availability, not necessarily host failure.
+
+## 13. Troubleshooting
+
+```bash
+sudo journalctl -u prometheus -n 50
+sudo journalctl -u node_exporter -n 50
+sudo journalctl -u grafana-server -n 50
+sudo ss -tulnp
+promtool check config /etc/prometheus/prometheus.yml
+free -m
+df -h
+ip -s link
+```
+
+## 14. Points to remember
+
+| Concept | Definition |
+|---|---|
+| Metric | Measurable value |
+| Exporter | Exposes metrics |
+| Scrape | Pull metrics at intervals |
+| Target | Monitored endpoint |
+| Counter | Increasing value that can reset |
+| Gauge | Value that can increase or decrease |
+| PromQL | Prometheus query language |
+| TSDB | Time-series database |
+| Dashboard | Collection of panels |
+| Alert | Evaluated condition that can trigger notifications |
+
+## 15. Cleanup and checklist
+
+- [ ] Verify services and targets.
+- [ ] Execute PromQL queries.
+- [ ] Import and create dashboards.
+- [ ] Generate CPU and disk activity.
+- [ ] Test alert and exporter failure.
+- [ ] Restore Node Exporter, remove test files and delete the lab alert/dashboard if no longer needed.
+
+**Assumptions:** Single Linux server with systemd; service names and paths may vary. For separate hosts or containers, replace localhost with reachable private addresses. Restrict ports to trusted networks. Images are original illustrative diagrams, not live screenshots. Installation and actual server execution are outside this lab.
