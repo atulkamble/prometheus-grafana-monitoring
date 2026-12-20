@@ -542,3 +542,77 @@ unset GRAFANA_TOKEN
 ```
 
 Review exported JSON before sharing. SMTP credentials, service account tokens and private infrastructure details must not be committed. SMTP setup and notification tests remain in Task 4 because relay settings depend on the email provider.
+
+
+### Task 9 – Check Grafana and Prometheus dashboard tabs
+
+Keep the SSH tunnel from Step 2 running. Open Grafana at `http://localhost:3000` and Prometheus at `http://localhost:9090`. Menu names may vary by installed version.
+
+#### A. Grafana – navigate and verify
+
+| Step | Tab / navigation | Action | Expected result |
+|---|---|---|---|
+| 1 | Home | Open the navigation sidebar | Grafana loads successfully |
+| 2 | Connections → Data sources → Prometheus | Check URL `http://localhost:9090`; click Save & test | Successful connection |
+| 3 | Explore | Select Prometheus; switch to Code; enter `up{job="node"}`; Run query | Value 1 |
+| 4 | Dashboards → Node Exporter Full | Select the node instance and Last 15 minutes | CPU, memory, disk and network graphs |
+| 5 | Dashboards → EC2 Monitoring | Open custom dashboard; set refresh to 15s | Six panels populated |
+| 6 | Alerting → Alert rules | Expand evaluation group; inspect each rule | Normal before testing |
+| 7 | Alerting → Contact points | Open Email contact point; Test | Test email received |
+| 8 | Alerting → Notification policies | Check routing to Email contact point | Correct receiver |
+| 9 | Alerting → Silences | Check for active silences affecting lab alerts | No unintended silences |
+| 10 | Administration → Users and access → Service accounts | Check lab service account if using API | Appropriate permissions |
+
+#### B. Grafana – inspect individual dashboard panels
+
+Open **Dashboards → EC2 Monitoring**. Set time range to **Last 15 minutes** and auto-refresh to **15s**. For each panel, use its menu → Inspect → Data to view returned values, or Edit to inspect its query and unit.
+
+| Panel | What to check | During test |
+|---|---|---|
+| CPU | Current utilization (%) | Rises during CPU stress |
+| RAM | Used memory (%) | May rise during bounded allocation |
+| Root disk | Used root filesystem (%) | Changes only if writes affect root filesystem |
+| Network RX/TX | Receive/transmit bytes per second | Changes with network activity |
+| Exporter status | UP = 1; DOWN = 0 | Changes to DOWN when exporter stops |
+| Uptime | Hours since boot | Continues increasing while host stays up |
+
+On Node Exporter Full (dashboard 1860), expand CPU, memory, filesystem and network rows as available. Select the correct instance using dashboard variables. Panel names vary with dashboard revision.
+
+#### C. Prometheus – check tabs
+
+| Tab | URL | Action / expected result |
+|---|---|---|
+| Query (older versions: Graph) | `http://localhost:9090/query` | Enter `up{job="node"}`; Execute; inspect table and graph |
+| Targets | `http://localhost:9090/targets` | Check node endpoint, UP status, last scrape and errors |
+| Configuration | `http://localhost:9090/config` | Confirm node job and scrape interval |
+| Service Discovery | `http://localhost:9090/service-discovery` | Inspect discovered target labels |
+| Rules | `http://localhost:9090/rules` | Inspect Prometheus-native rules if configured |
+| Alerts | `http://localhost:9090/alerts` | Inspect Prometheus-native alerts if configured |
+| Runtime & Build Information | `http://localhost:9090/status` | Check version, uptime and runtime details |
+
+Grafana-managed alerts are checked in Grafana, not necessarily in Prometheus Rules or Alerts. Older Prometheus versions use `/graph` for queries.
+
+#### D. Live verification – compare tabs during an incident
+
+1. Open Grafana EC2 Monitoring, Grafana Alert rules and Prometheus Targets in separate browser tabs.
+2. On the dedicated EC2 lab instance, run:
+
+```bash
+sudo systemctl stop node_exporter
+sleep 60
+curl -fsSG http://localhost:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+```
+
+3. Refresh Prometheus Targets: node DOWN. Grafana exporter status: DOWN. Grafana alert rule: Pending then Alerting/Firing after its configured duration. Check email after the notification grouping delay.
+4. Restore immediately:
+
+```bash
+sudo systemctl start node_exporter
+sleep 30
+sudo systemctl is-active node_exporter
+curl -fsSG http://localhost:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+```
+
+5. Refresh all tabs: target UP, status 1 and alert eventually Normal/Resolved. Allow extra evaluation time if needed.
+
+**Evidence:** Capture screenshots of Targets UP/DOWN, dashboard panels, alert firing/recovery and test email. Hide tokens, credentials and private infrastructure details.
