@@ -281,3 +281,145 @@ ip -s link
 - [ ] Restore Node Exporter, remove test files and delete the lab alert/dashboard if no longer needed.
 
 **Assumptions:** Amazon Linux 2023 on a single EC2 instance, with all three services already installed using systemd. Service names (for example node_exporter versus node-exporter) and paths may vary; use the discovered names. Amazon Linux 2 uses yum instead of dnf. For separate hosts or containers, replace localhost with reachable private addresses. Restrict ports to trusted networks. Images are original illustrative diagrams, not live screenshots. Installation and actual server execution are outside this lab.
+
+
+## 16. Final project – Real-time EC2 monitoring and automated alerting
+
+**Scenario:** As a DevOps engineer, monitor an Amazon Linux 2023 EC2 instance, detect resource issues, receive email alerts and verify recovery.
+
+**Duration:** 90 minutes. Use a dedicated lab instance only. Installation is already complete.
+
+### Task 1 – Verify services and targets (10 min)
+
+```bash
+sudo systemctl is-active prometheus node_exporter grafana-server
+curl -fsS localhost:9090/-/healthy
+curl -fsS localhost:3000/api/health
+curl -fsS localhost:9100/metrics | head
+curl -fsSG localhost:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+```
+
+Open Prometheus → Targets (`http://localhost:9090/targets` through the SSH tunnel). Expected: node target UP (1). If missing, configure Step 4. Use actual service names if different.
+
+### Task 2 – Import and create dashboards (20 min)
+
+1. Grafana → Connections → Data sources → Prometheus → Save & test.
+2. Dashboards → New → Import → enter ID **1860** → select Prometheus → Import.
+3. Dashboards → New dashboard → Add visualization → Prometheus.
+4. Name it **EC2 Monitoring**; create these six panels in code mode.
+
+| Panel | PromQL | Visualization / unit |
+|---|---|---|
+| CPU | `100 - 100 * avg by(instance)(rate(node_cpu_seconds_total{job="node",mode="idle"}[1m]))` | Gauge / percent |
+| RAM | `100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"})` | Gauge / percent |
+| Root disk | `100 * (1 - node_filesystem_avail_bytes{job="node",mountpoint="/"} / node_filesystem_size_bytes{job="node",mountpoint="/"})` | Gauge / percent |
+| Network RX/TX | `sum by(instance)(rate(node_network_receive_bytes_total{job="node",device!="lo"}[1m]))` and `sum by(instance)(rate(node_network_transmit_bytes_total{job="node",device!="lo"}[1m]))` | Time series / bytes/sec |
+| Exporter status | `up{job="node"}` | Stat / 0=DOWN, 1=UP |
+| Uptime | `(time() - node_boot_time_seconds{job="node"}) / 3600` | Stat / hours |
+
+Set time range to Last 15 minutes, refresh to 15s and save. Capture a baseline screenshot.
+
+### Task 3 – Configure four alerts (15 min)
+
+Grafana → Alerting → Alert rules → New alert rule. Select Prometheus, enter the corresponding query from Task 2, use Reduce: Last and Threshold as below. Create/select an evaluation group with a 15s interval. Set pending period and severity label, then save each rule.
+
+| Rule | Condition | Pending | Severity |
+|---|---|---|---|
+| High CPU | CPU above 80% | 1m | warning |
+| High Memory | RAM above 80% | 1m | warning |
+| Low Disk Space | Root disk above 85% | 1m | critical |
+| Node Exporter Down | Exporter status below 1 | 30s | critical |
+
+For resource alerts, set No Data behavior deliberately (for this lab, Normal to avoid duplicate outage alerts; exporter-down handles scrape failure). Keep evaluation errors visible. A removed target or unavailable Prometheus needs separate monitoring.
+
+### Task 4 – Configure email notification (10 min)
+
+For self-hosted Grafana, configure an authorized SMTP relay. Find the actual configuration file using `sudo systemctl cat grafana-server`; the RPM default is `/etc/grafana/grafana.ini`.
+
+```bash
+sudo cp /etc/grafana/grafana.ini /etc/grafana/grafana.ini.lab-backup
+sudoedit /etc/grafana/grafana.ini
+```
+
+Edit the existing SMTP section (replace placeholders with provider settings; do not commit credentials):
+
+```ini
+[smtp]
+enabled = true
+host = smtp.example.com:587
+user = SMTP_USERNAME
+password = SMTP_PASSWORD
+from_address = monitoring@example.com
+from_name = EC2 Monitoring
+startTLS_policy = MandatoryStartTLS
+```
+
+Use a protected configuration or Grafana secret/environment configuration for real credentials. Allow outbound TCP 587 to the relay if restricted.
+
+```bash
+sudo systemctl restart grafana-server
+sudo journalctl -u grafana-server -n 30 --no-pager
+```
+
+Grafana → Alerting → Contact points → Create contact point → Email → enter recipient → Test → Save. Under Notification policies, route lab alerts to this contact point (or select it directly in each rule if supported). Confirm receipt of the test email. SMTP provider access and verified sender/recipient may be required.
+
+### Task 5 – Test CPU, RAM and disk (20 min)
+
+**CPU:** Generate load for 180 seconds, enough to observe the 1-minute pending period.
+
+```bash
+for i in $(seq 1 "$(nproc)"); do
+  timeout 180s yes >/dev/null &
+done
+top
+```
+
+Press q to exit top. Observe CPU and alert state; load stops automatically.
+
+**RAM:** Check available memory first. Allocate only 64 MiB for 120 seconds using Python 3, if installed. Do not exhaust RAM.
+
+```bash
+free -h
+python3 -c 'import time; x=bytearray(64*1024*1024); x[::4096]=bytes([1])*(len(x)//4096); time.sleep(120)' &
+free -h
+```
+
+**Disk:** Check free space first; write a temporary 100 MiB file only if at least 200 MiB is available.
+
+```bash
+df -h /tmp
+TESTFILE=$(mktemp /tmp/ec2-monitoring.XXXXXX)
+dd if=/dev/zero of="$TESTFILE" bs=1M count=100 conv=fsync
+df -h /tmp
+rm -f "$TESTFILE"
+```
+
+Monitor the filesystem containing /tmp (it may be tmpfs rather than root disk). RAM and disk tests may not cross production-style thresholds; temporarily lower their alert thresholds below the observed values to test firing, then restore 80% and 85%. Never fill the disk or exhaust memory.
+
+### Task 6 – Simulate failure and recovery (10 min)
+
+```bash
+sudo systemctl stop node_exporter
+sleep 60
+curl -fsSG localhost:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+sudo systemctl start node_exporter
+sleep 20
+curl -fsSG localhost:9090/api/v1/query --data-urlencode 'query=up{job="node"}'
+```
+
+While stopped, verify target DOWN, alert firing and email delivery (notification grouping can delay email). After restart, verify UP and alert recovery. If necessary allow additional scrape/evaluation intervals.
+
+### Task 7 – Export evidence and clean up (5 min)
+
+Grafana → EC2 Monitoring → Share/Export → Export dashboard JSON (menu names vary by version). Save as `ec2-monitoring.json`.
+
+Submit:
+- [ ] Six-panel dashboard and exported JSON.
+- [ ] Four alert rules with correct thresholds.
+- [ ] Test email and firing/recovery evidence.
+- [ ] Screenshots of baseline, high load and recovered state.
+- [ ] Brief troubleshooting notes.
+
+Restore Node Exporter, confirm all services are active, remove test files and restore any temporarily changed thresholds. Delete only lab-created alerts/contact points/dashboards if no longer needed. Do not delete shared resources or expose credentials in screenshots or GitHub.
+
+**Success criteria:** All targets UP, dashboard populated, alerts tested, notifications received and recovery verified. Email delivery depends on a working SMTP relay.
