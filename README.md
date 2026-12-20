@@ -1,4 +1,4 @@
-# Prometheus, Grafana & Node Exporter – Practical Lab
+# Prometheus, Grafana & Node Exporter – Amazon Linux 2023 Lab
 
 **Duration:** 60–90 minutes | **Prerequisite:** All three tools are already installed.
 
@@ -15,7 +15,41 @@
 | Grafana | 3000 | Visualizes metrics and evaluates alerts |
 | PromQL | — | Queries Prometheus |
 
-## 2. Verify services
+## 2. Verify Amazon Linux 2023 and services
+
+Connect to EC2 from your terminal:
+
+```bash
+ssh -i key.pem ec2-user@PUBLIC-IP
+cat /etc/os-release
+uname -r
+sudo systemctl list-unit-files | grep -E 'prometheus|node.exporter|grafana'
+```
+
+Amazon Linux 2023 uses DNF and systemd. Installation is already complete; install only missing diagnostic utilities if required.
+
+```bash
+sudo dnf install -y procps-ng iproute
+```
+
+### EC2 security group
+
+| Port | Source | Purpose |
+|---|---|---|
+| 22 | Your public IP/32 | SSH |
+| 3000 | Your public IP/32 (optional) | Grafana |
+| 9090 | Your public IP/32 (optional) | Prometheus |
+| 9100 | No inbound rule for same-host monitoring | Node Exporter |
+
+Prefer SSH tunneling instead of opening monitoring ports. Run on your local computer:
+
+```bash
+ssh -i key.pem -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 9100:127.0.0.1:9100 ec2-user@PUBLIC-IP
+```
+
+With the tunnel, use localhost in your browser instead of SERVER-IP. No public monitoring ports are required.
+
+### Check running services
 
 ```bash
 sudo systemctl status prometheus node_exporter grafana-server
@@ -27,7 +61,7 @@ curl http://localhost:3000/api/health
 
 ## 3. Explore Node Exporter
 
-Open `http://SERVER-IP:9100/metrics` (use a private connection or SSH tunnel).
+Open `http://localhost:9100/metrics` through the SSH tunnel.
 
 ```bash
 curl -s localhost:9100/metrics | grep node_cpu_seconds_total
@@ -39,6 +73,15 @@ curl -s localhost:9100/metrics | grep node_network_receive_bytes_total
 Node Exporter exposes metrics; it does not store history.
 
 ## 4. Configure Prometheus
+
+Confirm the actual configuration path before editing (manual installations can differ):
+
+```bash
+sudo systemctl cat prometheus
+command -v promtool
+```
+
+The following example assumes `/etc/prometheus/prometheus.yml`.
 
 ```bash
 sudo cp /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.lab-backup
@@ -189,7 +232,18 @@ sudo systemctl start node_exporter
 
 Expected after the next successful scrape: 1 (UP). This tests exporter availability, not necessarily host failure.
 
-## 13. Troubleshooting
+## 13. Troubleshooting on Amazon Linux
+
+```bash
+sudo systemctl is-active prometheus node_exporter grafana-server
+sudo systemctl is-enabled prometheus node_exporter grafana-server
+sudo systemctl cat node_exporter
+lsblk
+free -h
+```
+
+If local curl succeeds but browser access fails, check the SSH tunnel or EC2 security group, and confirm the service listening address. Do not disable the host firewall or expose Node Exporter publicly. If using a burstable EC2 instance, CPU credits can affect stress-test results.
+
 
 ```bash
 sudo journalctl -u prometheus -n 50
@@ -226,4 +280,4 @@ ip -s link
 - [ ] Test alert and exporter failure.
 - [ ] Restore Node Exporter, remove test files and delete the lab alert/dashboard if no longer needed.
 
-**Assumptions:** Single Linux server with systemd; service names and paths may vary. For separate hosts or containers, replace localhost with reachable private addresses. Restrict ports to trusted networks. Images are original illustrative diagrams, not live screenshots. Installation and actual server execution are outside this lab.
+**Assumptions:** Amazon Linux 2023 on a single EC2 instance, with all three services already installed using systemd. Service names (for example node_exporter versus node-exporter) and paths may vary; use the discovered names. Amazon Linux 2 uses yum instead of dnf. For separate hosts or containers, replace localhost with reachable private addresses. Restrict ports to trusted networks. Images are original illustrative diagrams, not live screenshots. Installation and actual server execution are outside this lab.
